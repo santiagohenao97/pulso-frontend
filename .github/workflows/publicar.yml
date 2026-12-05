@@ -110,67 +110,23 @@ jobs:
     needs: [publicar, comprobar]
     if: failure() && needs.publicar.result == 'success' && needs.comprobar.result == 'failure'
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.despliegue_reversion.outputs.page_url }}
+    permissions:
+      contents: read
+      actions: write
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-
-      - name: Identificar última versión verificada
-        id: estable
+      - name: Disparar publicación de la última versión estable
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           git fetch --tags --force
           ULTIMA=$(git tag -l --format='%(contents:subject)' produccion-estable)
           if [ -z "$ULTIMA" ] || [ "$ULTIMA" = "$VERSION" ]; then
-            echo "hay_estable=false" >> "$GITHUB_OUTPUT"
             echo "No hay una versión estable anterior distinta de $VERSION para revertir."
-          else
-            echo "hay_estable=true" >> "$GITHUB_OUTPUT"
-            echo "version=$ULTIMA" >> "$GITHUB_OUTPUT"
-            echo "Se revertirá automáticamente a $ULTIMA."
+            exit 0
           fi
-
-      - name: Checkout de la última versión estable
-        if: steps.estable.outputs.hay_estable == 'true'
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ steps.estable.outputs.version }}
-          path: version-estable
-
-      - name: Armar el sitio de la versión estable
-        if: steps.estable.outputs.hay_estable == 'true'
-        env:
-          API_URL: ${{ vars.API_URL }}
-          EQUIPO: ${{ vars.EQUIPO }}
-          VERSION_ESTABLE: ${{ steps.estable.outputs.version }}
-        run: |
-          mkdir -p _sitio_estable
-          cp version-estable/*.html version-estable/*.js version-estable/*.css _sitio_estable/
-          cat > _sitio_estable/config.js <<FIN
-          window.PULSO_CONFIG = { apiUrl: "$API_URL", equipo: "$EQUIPO", version: "$VERSION_ESTABLE" };
-          FIN
-
-      - name: Subir artefacto de reversión
-        if: steps.estable.outputs.hay_estable == 'true'
-        uses: actions/upload-pages-artifact@v3
-        with:
-          name: github-pages-reversion
-          path: _sitio_estable
-
-      - name: Desplegar versión estable en GitHub Pages
-        if: steps.estable.outputs.hay_estable == 'true'
-        id: despliegue_reversion
-        uses: actions/deploy-pages@v4
-        with:
-          artifact_name: github-pages-reversion
-
-      - uses: actions/setup-node@v4
-        if: steps.estable.outputs.hay_estable == 'true'
-        with:
-          node-version: 22
-
-      - name: Comprobar versión revertida en vivo
-        if: steps.estable.outputs.hay_estable == 'true'
-        run: node scripts/comprobar-publicacion.mjs "${{ steps.despliegue_reversion.outputs.page_url }}" --version "${{ steps.estable.outputs.version }}"
+          echo "Disparando reversión automática hacia $ULTIMA..."
+          gh workflow run publicar.yml --repo "${{ github.repository }}" --ref "$ULTIMA"
+          echo "🔄 Reversión automática disparada hacia **$ULTIMA** (\`workflow_dispatch\` sobre su etiqueta)." >> "$GITHUB_STEP_SUMMARY"
