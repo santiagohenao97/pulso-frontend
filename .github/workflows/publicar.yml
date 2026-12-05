@@ -16,7 +16,7 @@ run-name: publicar ${{ inputs.version || github.ref_name }}
 
 on:
   push:
-    tags: ["___"]                           # 1. ¿Qué etiquetas deben publicar? (pista: todas las que empiezan por v)
+    tags: ["v*"]
   workflow_dispatch:
     inputs:
       version:
@@ -44,7 +44,7 @@ jobs:
       - run: node --test
 
   publicar:
-    needs: ___                              # 2. ¿Qué job tiene que pasar antes de publicar?
+    needs: pruebas                              # 2. ¿Qué job tiene que pasar antes de publicar?
     runs-on: ubuntu-latest
     environment:
       name: github-pages
@@ -58,7 +58,7 @@ jobs:
 
       - name: Armar el sitio con la configuración de producción
         env:
-          API_URL: ${{ vars.___ }}          # 3. ¿Qué variable del repositorio trae la dirección del backend?
+          API_URL: ${{ vars.API_URL }}
           EQUIPO: ${{ vars.EQUIPO }}
         run: |
           mkdir _sitio
@@ -69,7 +69,7 @@ jobs:
 
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: ___                         # 4. ¿Qué carpeta se publica?
+          path: _sitio
 
       - id: despliegue
         uses: actions/deploy-pages@v4
@@ -85,4 +85,4 @@ jobs:
       - name: Comprobación en vivo
         # 5 y 6. Completa el comando: la URL publicada y la versión que esperas ver.
         #        Pista: la URL sale del job 'publicar' (needs.publicar.outputs.url).
-        run: node scripts/comprobar-publicacion.mjs "___" --version "___"
+        run: node scripts/comprobar-publicacion.mjs "${{ needs.publicar.outputs.url }}" --version "${{ env.VERSION }}"
