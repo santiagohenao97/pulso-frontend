@@ -1,0 +1,132 @@
+name: publicar
+run-name: publicar ${{ inputs.version || github.ref_name }}
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Déjalo vacío: se publica la etiqueta elegida en «Use workflow from»"
+        required: false
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  VERSION: ${{ inputs.version || github.ref_name }}
+
+jobs:
+  pruebas:
+    name: Pruebas antes de publicar
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Ejecutar pruebas unitarias
+        run: node --test
+
+  publicar:
+    name: Publicar en GitHub Pages
+    needs: pruebas
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.despliegue.outputs.page_url }}
+    outputs:
+      url: ${{ steps.despliegue.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.VERSION }}
+
+      - name: Armar el sitio con la configuración de producción
+        env:
+          API_URL: ${{ vars.API_URL }}
+          EQUIPO: ${{ vars.EQUIPO }}
+        run: |
+          if [ -z "$API_URL" ] || [ -z "$EQUIPO" ]; then
+            echo "::error::Faltan las variables de repositorio API_URL o EQUIPO."
+            exit 1
+          fi
+          mkdir -p _sitio
+          cp *.html *.js *.css _sitio/
+          cat > _sitio/config.js <<FIN
+          window.PULSO_CONFIG = { apiUrl: "$API_URL", equipo: "$EQUIPO", version: "$VERSION" };
+          FIN
+
+      - name: Subir artefacto de Pages
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _sitio
+
+      - name: Desplegar en GitHub Pages
+        id: despliegue
+        uses: actions/deploy-pages@v4
+
+  comprobar:
+    name: Comprobar publicación en vivo
+    needs: publicar
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Ejecutar comprobación en vivo
+        run: node scripts/comprobar-publicacion.mjs "${{ needs.publicar.outputs.url }}" --version "${{ env.VERSION }}"
+
+  registrar-estable:
+    name: Registrar última versión verificada
+    needs: comprobar
+    if: success()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Guardar etiqueta produccion-estable
+        run: |
+          git fetch --tags --force
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag -fa produccion-estable -m "$VERSION" "$VERSION"
+          git push --force origin refs/tags/produccion-estable
+
+  revertir:
+    name: Reversión automática a última versión estable
+    needs: [publicar, comprobar]
+    if: failure() && needs.publicar.result == 'success' && needs.comprobar.result == 'failure'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Disparar publicación de la última versión estable
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch --tags --force
+          ULTIMA=$(git tag -l --format='%(contents:subject)' produccion-estable)
+          if [ -z "$ULTIMA" ] || [ "$ULTIMA" = "$VERSION" ]; then
+            echo "No hay una versión estable anterior distinta de $VERSION para revertir."
+            exit 0
+          fi
+          echo "Disparando reversión automática hacia $ULTIMA..."
+          gh workflow run publicar.yml --repo "${{ github.repository }}" --ref "$ULTIMA"
+          echo "🔄 Reversión automática disparada hacia **$ULTIMA** (\`workflow_dispatch\` sobre su etiqueta)." >> "$GITHUB_STEP_SUMMARY"
