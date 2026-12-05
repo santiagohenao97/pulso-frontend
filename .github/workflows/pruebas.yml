@@ -1,0 +1,57 @@
+name: pruebas
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  unitarias:
+    name: Pruebas unitarias
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Ejecutar pruebas unitarias
+        run: node --test
+
+  integracion:
+    name: Prueba de integración con backend
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: pulso
+          POSTGRES_PASSWORD: pulso
+          POSTGRES_DB: pulso
+        options: >-
+          --health-cmd "pg_isready -U pulso -d pulso"
+          --health-interval 3s --health-timeout 3s --health-retries 20
+      backend:
+        image: ghcr.io/santiagohenao97/pulso-backend:v1.0.1
+        ports:
+          - 8000:8000
+        env:
+          DATABASE_URL: postgresql://pulso:pulso@db:5432/pulso
+        options: >-
+          --health-cmd "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/salud')\""
+          --health-interval 3s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Servir frontend y ejecutar comprobación local
+        run: |
+          python3 -m http.server 5500 &
+          SERVIDOR_PID=$!
+          trap "kill $SERVIDOR_PID 2>/dev/null || true" EXIT
+          sleep 2
+          node scripts/comprobar-publicacion.mjs http://localhost:5500 --local
